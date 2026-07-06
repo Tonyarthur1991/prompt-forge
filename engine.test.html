@@ -392,6 +392,21 @@
       assertEqual(r.kind, "image");
     });
 
+    test("attachments: readFile reads a text file as textContent", async () => {
+      const file = new File(["hello world"], "notes.txt", { type: "text/plain" });
+      const result = await window.PromptAttachments.readFile(file, "text");
+      assertEqual(result.kind, "text");
+      assertEqual(result.name, "notes.txt");
+      assertEqual(result.textContent, "hello world");
+    });
+
+    test("attachments: readFile reads an image file as a data URL", async () => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "photo.png", { type: "image/png" });
+      const result = await window.PromptAttachments.readFile(file, "image");
+      assertEqual(result.kind, "image");
+      assert(result.dataUrl.startsWith("data:image/png;base64,"), "expected a base64 data URL");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");

@@ -28,10 +28,25 @@
     return { ok: true, kind: kind };
   }
 
+  function readFile(file, kind) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
+      if (kind === "text") {
+        reader.onload = () => resolve({ kind: "text", name: file.name, textContent: reader.result });
+        reader.readAsText(file);
+      } else {
+        reader.onload = () => resolve({ kind: kind, name: file.name, dataUrl: reader.result });
+        reader.readAsDataURL(file);
+      }
+    });
+  }
+
   global.PromptAttachments = {
     MAX_FILES: MAX_FILES,
     MAX_SIZE_BYTES: MAX_SIZE_BYTES,
     classifyFile: classifyFile,
     validateNewFile: validateNewFile,
+    readFile: readFile,
   };
 })(window);
