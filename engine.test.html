@@ -173,6 +173,95 @@
       assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("image") || w.toLowerCase().includes("midjourney")), "expected visual-on-text warning");
     });
 
+    test("AI mode with no API key falls back to rule with warning", () => {
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "ai",
+        apiKey: "",
+      });
+      assertEqual(r.mode, "rule");
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("api key")), "expected API-key warning");
+      assert(r.prompt && r.prompt.includes("Explain how DNS works"), "expected rule-based prompt as fallback");
+    });
+
+    test("AI mode: target ChatGPT but only Anthropic key set → rule fallback with mismatch warning", () => {
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "chatgpt",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "ai",
+        apiKey: "sk-ant-fake-key",
+      });
+      assertEqual(r.mode, "rule");
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("chatgpt") || w.toLowerCase().includes("anthropic")), "expected mismatch warning");
+    });
+
+    test("AI mode: target Claude but only OpenAI key set → rule fallback with mismatch warning", () => {
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "ai",
+        apiKey: "sk-fake-openai-key",
+      });
+      assertEqual(r.mode, "rule");
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("claude") || w.toLowerCase().includes("openai")), "expected mismatch warning");
+    });
+
+    test("AI mode with image target always uses rule and warns", () => {
+      const r = window.PromptEngine.generate({
+        task: "a fox in a snowy forest",
+        targetModel: "midjourney",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "ai",
+        apiKey: "sk-ant-fake-key",
+      });
+      assertEqual(r.mode, "rule");
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("image") || w.toLowerCase().includes("midjourney")), "expected image-AI warning");
+    });
+
+    test("temperatureForProvider: anthropic creativity 0 → 0.2, 5 → 0.6, 10 → 1.0", () => {
+      assertEqual(window.PromptEngine.temperatureForProvider("anthropic", 0), 0.2);
+      assertEqual(window.PromptEngine.temperatureForProvider("anthropic", 5), 0.6);
+      assertEqual(window.PromptEngine.temperatureForProvider("anthropic", 10), 1.0);
+    });
+
+    test("temperatureForProvider: openai creativity 0 → 0.2, 5 → 1.1, 10 → 2.0", () => {
+      assertEqual(window.PromptEngine.temperatureForProvider("openai", 0), 0.2);
+      assertEqual(window.PromptEngine.temperatureForProvider("openai", 5), 1.1);
+      assertEqual(window.PromptEngine.temperatureForProvider("openai", 10), 2.0);
+    });
+
+    test("AI mode + offline short-circuits to rule with offline warning, no fetch", () => {
+      let fetchCalled = false;
+      const realFetch = window.fetch;
+      window.fetch = () => { fetchCalled = true; return Promise.reject(new Error("should not be called")); };
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "ai",
+        apiKey: "sk-ant-fake-key",
+        isOnline: false,
+      });
+      window.fetch = realFetch;
+      assertEqual(r.mode, "rule");
+      assertEqual(fetchCalled, false, "fetch should not be called when offline");
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("offline")), "expected offline warning");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", () => {
       const results = document.getElementById("results");
