@@ -429,6 +429,50 @@
       assertEqual(caught.message, "Failed to read file");
     });
 
+    test("text attachment content is inlined into the task", () => {
+      const r = window.PromptEngine.generate({
+        task: "Summarize this document for me",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        attachments: [{ kind: "text", name: "notes.md", textContent: "Key point: the sky is blue." }],
+      });
+      assertIncludes(r.prompt, "Key point: the sky is blue.");
+      assertIncludes(r.prompt, "[Attached context]");
+    });
+
+    test("text attachment over 50,000 chars is truncated with a warning", () => {
+      const longText = "a".repeat(50010);
+      const r = window.PromptEngine.generate({
+        task: "Summarize this document for me",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        attachments: [{ kind: "text", name: "big.txt", textContent: longText }],
+      });
+      assert(r.warnings.some(w => w.includes("big.txt") && w.includes("truncated")), "expected truncation warning naming the file");
+      assertIncludes(r.prompt, "a".repeat(50000));
+      assert(!r.prompt.includes("a".repeat(50001)), "should not include untruncated length");
+    });
+
+    test("mode 'rule' with only a text attachment still returns synchronously (no Promise)", () => {
+      const r = window.PromptEngine.generate({
+        task: "Summarize this document for me",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        attachments: [{ kind: "text", name: "notes.md", textContent: "hello" }],
+      });
+      assert(!(r && typeof r.then === "function"), "expected a plain object, not a Promise, when only text attachments are present");
+      assertIncludes(r.prompt, "hello");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");

@@ -207,14 +207,27 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
     }));
   }
 
-  function generate(options) {
-    options = options || {};
-    const warnings = [];
-    const task = (options.task || "").trim();
-    if (!task) return { prompt: null, mode: "rule", warnings: ["Task description is required."] };
-    if (task.split(/\s+/).length < 5) warnings.push("Task description is very short — consider adding more detail for better results.");
-    if (task.length > 3500) warnings.push("This is a long task description. AI mode may truncate it near provider token limits; rule-based mode will produce a long prompt.");
+  const ATTACHMENT_MAX_TEXT_CHARS = 50000;
 
+  function analyzeAttachments(task, options) {
+    const attachments = options.attachments || [];
+    const warnings = [];
+    const textParts = [];
+    for (const a of attachments) {
+      if (a.kind === "text") {
+        let content = a.textContent || "";
+        if (content.length > ATTACHMENT_MAX_TEXT_CHARS) {
+          warnings.push(`"${a.name}" was truncated to the first ${ATTACHMENT_MAX_TEXT_CHARS} characters.`);
+          content = content.slice(0, ATTACHMENT_MAX_TEXT_CHARS);
+        }
+        textParts.push(content);
+      }
+    }
+    const augmentedTask = textParts.length === 0 ? task : task + "\n\n[Attached context]\n" + textParts.join("\n");
+    return { augmentedTask: augmentedTask, warnings: warnings };
+  }
+
+  function continueGenerate(options, task, warnings) {
     const isImage = options.targetModel === "midjourney" || options.targetModel === "stable_diffusion";
 
     if (options.mode !== "ai") {
@@ -265,6 +278,23 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
         const prompt = buildRuleBased(options, task, warnings);
         return { prompt: prompt, mode: "rule", warnings };
       });
+  }
+
+  function generate(options) {
+    options = options || {};
+    const warnings = [];
+    const task = (options.task || "").trim();
+    if (!task) return { prompt: null, mode: "rule", warnings: ["Task description is required."] };
+    if (task.split(/\s+/).length < 5) warnings.push("Task description is very short — consider adding more detail for better results.");
+    if (task.length > 3500) warnings.push("This is a long task description. AI mode may truncate it near provider token limits; rule-based mode will produce a long prompt.");
+
+    const attachmentResult = analyzeAttachments(task, options);
+    if (attachmentResult && typeof attachmentResult.then === "function") {
+      return attachmentResult.then(({ augmentedTask, warnings: attachmentWarnings }) => {
+        return continueGenerate(options, augmentedTask, warnings.concat(attachmentWarnings));
+      });
+    }
+    return continueGenerate(options, attachmentResult.augmentedTask, warnings.concat(attachmentResult.warnings));
   }
 
   global.PromptEngine = { generate, temperatureForProvider, MODEL_PROFILES, META_PROMPTS, TEMPERATURE_MAP };
