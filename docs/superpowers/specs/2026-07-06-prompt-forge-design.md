@@ -49,11 +49,23 @@ Four well-bounded modules, each with one clear responsibility:
   - **AI-powered:** calls OpenAI or Anthropic directly via `fetch` with the user's API key. Sends a system prompt that instructs the model to act as a prompt engineer. Falls back to rule-based if the call fails.
 
 ### 3. Storage layer (`storage.js`)
-- Thin wrapper over `localStorage`.
-- Two namespaces: `pf.history` (array of entries) and `pf.settings` (object).
-- Exposes: `listHistory()`, `saveEntry(entry)`, `deleteEntry(id)`, `getSettings()`, `saveSettings(settings)`.
-- Each entry: `{ id, timestamp, task, target, tone, length, creativity, result, modeUsed }`.
+- Wrapper over `localStorage` for **history** and **settings** (non-sensitive).
+- Wrapper over `sessionStorage` for the **API key only** — see security note below.
+- Two `localStorage` namespaces: `pf.history` (array of entries) and `pf.settings` (object).
+- Exposes: `listHistory()`, `saveEntry(entry)`, `deleteEntry(id)`, `getSettings()`, `saveSettings(settings)`, `getApiKey()`, `setApiKey(key)`, `clearApiKey()`.
+- Each entry: `{ id, schema_version: 1, timestamp, task, target, tone, length, creativity, result, modeUsed }`.
+- **Schema versioning:** every entry carries an explicit `schema_version` integer, starting at `1`. The storage layer's `listHistory` runs each entry through a `migrate(entry)` function before returning. v1 is the identity function. When a future version introduces changes, the migrator will be a chain (`v1 → v2 → v3 ...`) so older entries are upgraded in place, not discarded. An entry whose `schema_version` is unrecognized (i.e. newer than the current app's max) is filtered out with a console warning — this is the only case where filtering is correct, since a future-version entry's shape cannot be safely displayed.
 - Handles serialization and graceful handling of malformed/older entries.
+
+**Security note — API key storage (deliberate trade-off):**
+The API key is stored in `sessionStorage`, not `localStorage`. Rationale: `localStorage` is readable by any JavaScript executing on the page, so a single XSS vector — even a minor one in a future dependency — would exfiltrate a key that persists indefinitely. `sessionStorage` is scoped to the tab and is cleared when the tab closes, so the blast radius of a same-origin XSS is limited to the active session. The user re-enters the key each session; this is a deliberate UX cost in exchange for a meaningful security improvement.
+
+This trade-off is documented in the UI on the settings panel: *"Your API key is stored in this browser tab only and is cleared when you close the tab. It is not synced or sent anywhere except to the AI provider you select."* A short "Why?" link expands to the paragraph above.
+
+Other defensive measures:
+- The key is never logged, never rendered into the DOM, and never included in error messages.
+- The output of the engine and any exported files contain only the generated prompt, never the key.
+- The settings panel renders the key as `<input type="password">` with a show/hide toggle that defaults to hidden.
 
 ### 4. Export module (`export.js`)
 - `copyToClipboard(text) → Promise<boolean>`.
@@ -71,16 +83,26 @@ Four well-bounded modules, each with one clear responsibility:
 
 ### Generate a prompt
 1. User fills the form and clicks **Generate**.
-2. UI gathers options, calls `engine.generate(options)`.
-3. Engine returns `{ prompt, mode, warnings? }`.
-4. UI renders `prompt` in the output panel. If `warnings` is non-empty, renders them as a yellow info strip above the output.
-5. User clicks **Copy** (calls `export.copyToClipboard`) or **Download** (calls `export.downloadAsFile`), or **Save to History** (calls `storage.saveEntry`).
-6. On save, history list refreshes.
+2. **Button state:** on click, the Generate button is immediately disabled and shows `"Generating..."` with a small inline spinner. The button stays disabled until the engine returns (rule-based is fast, AI takes a few seconds). All other form controls are also disabled during the call. This prevents double-clicks from racing the history list and prevents mid-call edits from being silently dropped.
+3. UI gathers options, calls `engine.generate(options)`.
+4. Engine returns `{ prompt, mode, warnings? }`.
+5. UI re-enables the form, renders `prompt` in the output panel, and renders `warnings` as a yellow info strip if non-empty.
+6. User clicks **Copy** (calls `export.copyToClipboard`) or **Download** (calls `export.downloadAsFile`), or **Save to History** (calls `storage.saveEntry`).
+7. On save, history list refreshes.
+
+### Input length cap
+- The task description `<textarea>` has a hard cap of **4,000 characters** (enforced by `maxlength` on the input).
+- A live character counter is rendered below the textarea, in muted text: `"1234 / 4000"`. At >3,500 chars, the counter turns amber; at 4,000 it stops accepting input and the counter turns red.
+- The engine also enforces a soft cap: any task over **3,500 characters** is accepted but emits a warning: `"This is a long task description. AI mode may truncate it near provider token limits; rule-based mode will produce a long prompt."`
+- The cap is documented in the UI tooltip: `"Up to 4,000 characters (~700 words)."`
 
 ### History view
 - On page load, UI calls `storage.listHistory()` and renders entries in reverse-chronological order.
 - Click an entry → UI populates the form with that entry's inputs and displays its result in the output panel (read-only mode with a "Restore to form" button).
 - Delete button on each entry → `storage.deleteEntry(id)` → list refreshes.
+
+### Regenerate
+The output panel includes a **Regenerate** button next to **Copy** and **Download**. It re-runs the engine with the current form values, replacing the displayed output. If the user has edited the output `<textarea>` after generation, the engine warns before overwriting: `"Your edits to the output will be lost. Regenerate anyway?"` (Yes / Cancel). Regenerate reuses the same loading-state and disabled-form behavior as the initial Generate. Regenerate is **in scope for v1** — it is the most common repeat action in the workflow and rebuilding it from "click Generate again" is a poor UX.
 
 ### Settings
 - API key, default mode, default tone.
@@ -95,44 +117,108 @@ Four well-bounded modules, each with one clear responsibility:
 ## Prompt engine — detailed design
 
 ### Rule-based strategy
-Three layers, applied in order:
+The rule-based engine assembles a prompt from four sections, each model-specific. `TEMPLATES` and `MODEL_PROFILES` are top-of-file constants — they are the engine's actual design content, not placeholders. They are written deliberately, then refined, and treated as the source of truth for what "model-appropriate" means in v1.
 
-1. **Role prefix** — picked from a `ROLE_PREFIXES` map keyed by `targetModel`:
-   - `claude`: *"You are Claude, an AI assistant made by Anthropic. Be direct, nuanced, and helpful."*
-   - `chatgpt`: *"You are a helpful assistant. Be clear, accurate, and concise."*
-   - `midjourney`: drops role prefix; adds visual-style frame: *"Visual description for image generation. Use vivid, concrete language; specify composition, lighting, and style."*
-   - `stable-diffusion`: drops role prefix; adds: *"Prompt for Stable Diffusion. Use comma-separated tags; include subject, style, lighting, camera, and quality tags."*
+The four sections, in order:
 
-2. **Task framing** — wraps the user's task:
-   ```
-   [Task]
-   {task}
+1. **System / role frame** — a short block that sets context the model can use throughout the response. This is *not* a name-introduction; it is the model's working contract.
+2. **Task envelope** — `<task>...</task>` or equivalent structure.
+3. **Style envelope** — tone, length, creativity directives, with formatting the model knows how to follow.
+4. **Output envelope** — explicit format and stopping conditions.
 
-   [Style]
-   Tone: {tone}. Length: {length}. Creativity: {creativity}/10.
+#### Model profiles
 
-   [Output]
-   Provide only the deliverable. Do not add preamble or explanation.
-   ```
+**Claude (`MODEL_PROFILES.claude`):**
+- System frame: `"You are Claude, an AI assistant made by Anthropic. Think carefully and respond with substantive content. Prefer structured output when the user asks for lists, plans, or analysis."`
+- Uses XML tags to delimit sections: `<task>`, `<context>`, `<constraints>`, `<output_format>`, `<example>` (optional).
+- Output envelope includes an explicit stop condition: `"After your response, stop. Do not continue with follow-up suggestions or questions unless explicitly asked."`
+- Long-task heuristic: if `length === "long"`, append `"Be thorough. If the answer would exceed 500 words, organize it with headers and consider a brief summary at the top."`
 
-3. **Refinement heuristics** — applied as warnings or augmentations:
-   - Task < 5 words → warning: "Task description is very short — consider adding more detail for better results."
-   - Task contains "code" or "function" or "script" → prepend: "Think step by step before writing code."
-   - Task contains "image" or "picture" or "illustration" → ensure visual-style framing is included.
-   - Tone "technical" with target "midjourney" or "stable-diffusion" → override tone to neutral, surface a warning.
+**ChatGPT (`MODEL_PROFILES.chatgpt`):**
+- System frame uses a "persona + role + format" pattern: `"You are an expert assistant. You are precise, well-organized, and avoid filler. When the user asks for structured output, use markdown headings, lists, or code blocks as appropriate."`
+- Uses markdown sections (`## Task`, `## Style`, `## Output`) rather than XML tags, since ChatGPT responds more reliably to markdown in user messages.
+- Includes a `## Examples` block if the user supplies a tone example.
+- Output envelope: `"Respond only with the deliverable. End your turn there."`
 
-`TEMPLATES` and `ROLE_PREFIXES` live as top-of-file constants so they can be edited without touching logic.
+**Midjourney (`MODEL_PROFILES.midjourney`):**
+- Drops the role/system frame entirely; the prompt itself is the entire input.
+- Structure: `[subject], [style], [lighting], [composition], [camera/lens], [mood], [quality tags]`.
+- Forbids conversational phrases: the engine strips any leading "please", "can you", "I want" from the user's task.
+- Appends standard Midjourney flags: `--ar 16:9 --v 6 --q 2` (aspect ratio and version can be made user-configurable in v2; in v1 they are hardcoded defaults that the user can edit before copying).
+
+**Stable Diffusion (`MODEL_PROFILES.stable_diffusion`):**
+- Like Midjourney, drops the role frame.
+- Output is a single line of comma-separated tags.
+- Each section (subject, style, lighting, composition, quality) becomes a label prefix: `"subject: ..., style: ..., lighting: ..., quality: masterpiece, high detail"`.
+- Appends negative-prompt hint in a comment line: `# negative: blurry, low quality, watermark`.
+- If the user supplied a "creativity" value, it is mapped to a `(creative:{creativity})` weighting tag in the style section.
+
+#### Refinement heuristics
+- Task < 5 words → warning: `"Task description is very short — consider adding more detail for better results."`
+- Task contains `code`, `function`, `script`, `regex`, `algorithm` → prepend (in Claude's case) or insert (in ChatGPT's case) `"Think step by step before writing code. Consider edge cases."` For image targets, no-op.
+- Task contains `image`, `picture`, `illustration`, `painting`, `photo` but `target` is a text model → soft warning: `"Heads up: this task sounds visual but you targeted a text model. Switch target to Midjourney or Stable Diffusion if you want image generation."` (Do not change the output; just surface the hint.)
+- Tone `technical` with image target → override tone to neutral, surface a warning: `"Tone 'technical' has no effect on image-generation prompts — used neutral tone instead."`
 
 ### AI strategy
-System prompt sent to the LLM:
-```
-You are a prompt engineer. Rewrite the user's task as a clear, well-structured prompt for {targetModel}.
-Apply these style preferences: tone={tone}, length={length}, creativity={creativity}/10.
-Output only the rewritten prompt, no commentary or preamble.
-```
-User message: the raw task.
+The AI strategy is the engine's most important path and the most failure-prone. A weak meta-prompt produces generic-looking output regardless of how good the rest of the app is. The meta-prompts below encode actual knowledge about how Claude and ChatGPT respond to prompt structure, and are stored in a `META_PROMPTS` constant so they can be edited and refined without changing logic.
 
-Provider selection rules (applied in this order):
+**Meta-prompt for Claude (sent as the `system` parameter):**
+```
+You are an expert prompt engineer specializing in prompts for Claude (Anthropic's
+AI assistant). Your job is to rewrite a user's rough task description as a clear,
+well-structured prompt that will produce excellent results from Claude.
+
+Claude responds well to:
+- Explicit <task>, <context>, <constraints>, and <output_format> XML tags
+- A short system-style framing line before the user's task
+- Explicit stop conditions ("After your response, stop.")
+- Step-by-step thinking when the task is complex or requires reasoning
+
+Claude responds poorly to:
+- Vague role-playing ("act as a wizard")
+- Over-long system instructions that bury the actual task
+- Asking it to "be creative" without specifying what kind of creativity
+
+User's style preferences:
+- Tone: {tone}
+- Target length: {length}
+- Creativity: {creativity}/10 (low = constrained and literal; high = willing to take
+  interpretive risks and consider unusual angles)
+
+Rewrite the user's task as a single prompt following these guidelines. Output only
+the rewritten prompt — no preamble, no explanation, no "Here's your prompt:".
+```
+
+**Meta-prompt for ChatGPT (sent as the `system` parameter):**
+```
+You are an expert prompt engineer specializing in prompts for ChatGPT (OpenAI's
+chat model). Your job is to rewrite a user's rough task description as a clear,
+well-structured prompt that will produce excellent results from ChatGPT.
+
+ChatGPT responds well to:
+- A clear persona/role at the top ("You are an expert ...")
+- Markdown sections (## Task, ## Style, ## Output) rather than XML tags
+- Concrete examples when the format is unusual
+- An explicit stop condition at the end
+
+ChatGPT responds poorly to:
+- XML tags in user messages (it often echoes them back literally)
+- Over-broad personas ("You are an expert in everything")
+- Asking for "professional" tone without specifying the audience
+
+User's style preferences:
+- Tone: {tone}
+- Target length: {length}
+- Creativity: {creativity}/10 (interpreted as OpenAI's `temperature` parameter;
+  low = focused and deterministic, high = more varied and exploratory)
+
+Rewrite the user's task as a single prompt following these guidelines. Output only
+the rewritten prompt — no preamble, no explanation, no "Here's your prompt:".
+```
+
+User message (same for both): the raw task string, unmodified.
+
+**Provider selection rules** (applied in this order):
 1. If `targetModel` is `midjourney` or `stable-diffusion` → rule-based only. AI mode is not used for image models in v1. If the user explicitly selected AI mode, surface a warning explaining why and that rule-based was used instead.
 2. If `targetModel` is `claude` and `apiKey` starts with the Anthropic key prefix (`sk-ant-`) → use Anthropic API.
 3. If `targetModel` is `chatgpt` and `apiKey` starts with the OpenAI key prefix (`sk-` but not `sk-ant-`) → use OpenAI API.
@@ -140,10 +226,32 @@ Provider selection rules (applied in this order):
 
 Direct browser-origin requests to Anthropic require the `anthropic-dangerous-direct-browser-access: true` header. OpenAI allows browser-origin requests. Both approaches documented in a comment in `engine.js` so the user knows what to expect.
 
+## Creativity control — concrete semantics
+
+`creativity` is an integer 0–10 from the UI. It maps to specific, observable changes in both engine paths. The mapping is defined once here and referenced from both paths so the meaning is consistent.
+
+**Rule-based path (text models):**
+- 0–2 (low): append to style envelope — `"Be literal and deterministic. Prefer the most common interpretation. Avoid hedging."`
+- 3–6 (medium): no extra directive; default behavior.
+- 7–8 (high): append — `"Consider multiple interpretations. If a non-obvious approach serves the user better, prefer it. Briefly note the alternative you rejected."`
+- 9–10 (very high): append — `"Be willing to take interpretive risks. Propose approaches the user might not have considered. If the task is ambiguous, pick the most interesting interpretation and proceed."`
+
+**Rule-based path (image models):**
+- 0–2: omit style/composition/lighting tags; stick to subject + minimum viable framing.
+- 3–6: include style + lighting tags.
+- 7–8: include style + lighting + composition + camera tags.
+- 9–10: include all of the above plus mood/atmosphere tags and `--chaos` flag (for Midjourney) or `(creative:1.3)` weighting (for Stable Diffusion).
+
+**AI path:**
+- Anthropic: passed as a parameter named `temperature` in the request body. Mapping: `temperature = 0.2 + (creativity * 0.08)`, clamped to `[0, 1]`. So 0→0.2, 5→0.6, 10→1.0. This is also reflected in the meta-prompt as guidance, but the temperature is the deterministic lever.
+- OpenAI: same `temperature` parameter, same mapping. Also reflected in the meta-prompt.
+- Creativity is never silently ignored in the AI path — even when the meta-prompt does the bulk of the work, the temperature setting changes the output distribution.
+
 ## Error handling
 
 - **AI call fails** (network error, 401, 429, 5xx): engine returns rule-based result with `warnings: ["AI call failed ({status}) — used rule-based mode instead"]`. UI shows warning strip and a "Retry with AI" button.
 - **API key missing** with AI mode selected: engine returns rule-based result with `warnings: ["No API key set — used rule-based mode"]`. UI also shows a link to settings.
+- **AI mode + offline:** if `navigator.onLine` is `false` at the moment the user clicks Generate with AI mode selected, the engine short-circuits the AI call (no `fetch` issued) and returns the rule-based result with `warnings: ["You appear to be offline — used rule-based mode. AI mode requires a network connection."]`. The UI also shows a persistent offline banner at the top of the app while `navigator.onLine` is false, so the user is not surprised. The "Retry with AI" button is hidden while offline; it reappears when the browser fires the `online` event.
 - **localStorage quota exceeded**: `storage.saveEntry` catches the exception, returns `{ ok: false, error: "quota" }`. UI shows a toast: "Storage full — delete some history entries."
 - **Malformed history entry** (e.g. from an older version): `storage.listHistory` filters out entries missing required fields, logs a console warning for each.
 - **Service worker fails to register**: app still works in a normal browser tab; install prompt just won't appear. UI shows a small notice: "Offline mode unavailable."
@@ -164,18 +272,57 @@ No heavy test framework — this is plain JS in a small app. Use a self-containe
   - Tone override heuristic for image targets.
 
 ### Manual test checklist
+
+**Rule-based path:**
 - [ ] Generate with rule-based mode → output appears, warning strip not shown.
-- [ ] Generate with AI mode, no key → rule-based result with warning.
-- [ ] Generate with AI mode, valid key → AI-crafted result.
-- [ ] Copy to clipboard works in Chrome / Edge / Firefox.
-- [ ] Download as `.md` file works; file opens and contains the prompt.
+- [ ] Target = Claude → output uses `<task>...</task>` XML tags.
+- [ ] Target = ChatGPT → output uses `## Task` markdown sections.
+- [ ] Target = Midjourney → output is a single descriptive line with `--ar 16:9 --v 6 --q 2` flags; no role frame.
+- [ ] Target = Stable Diffusion → output is comma-separated tags with `subject:`, `style:`, `lighting:`, `quality:` labels.
+- [ ] Code-related task + Claude → "Think step by step" is included.
+- [ ] Creativity = 0 with text target → "Be literal and deterministic" appears.
+- [ ] Creativity = 10 with text target → "Be willing to take interpretive risks" appears.
+- [ ] Task > 3,500 chars → warning strip mentions length.
+- [ ] Task < 5 words → warning strip mentions short description.
+
+**AI path — unit-style (no live API call):**
+- [ ] AI mode + no key → rule-based result with "No API key set" warning.
+- [ ] AI mode + Anthropic key + target = ChatGPT → rule-based result with mismatch warning naming both.
+- [ ] AI mode + OpenAI key + target = Claude → rule-based result with mismatch warning naming both.
+- [ ] AI mode + matching key but `navigator.onLine === false` → rule-based result with offline warning, no `fetch` issued.
+- [ ] Temperature mapping: `creativity: 0` produces `temperature: 0.2`; `creativity: 10` produces `temperature: 1.0` (assert on the request body, not the response).
+
+**AI path — manual (requires live API; this is what unit tests cannot cover):**
+- [ ] AI mode + valid Anthropic key + target = Claude + simple task → returns a Claude-shaped prompt with XML tags.
+- [ ] AI mode + valid OpenAI key + target = ChatGPT + simple task → returns a ChatGPT-shaped prompt with markdown sections.
+- [ ] AI mode + invalid Anthropic key → returns rule-based result with "AI call failed (401)" warning; "Retry with AI" button appears.
+- [ ] AI mode + valid key but provider returns 429 → rule-based result with rate-limit warning.
+- [ ] Click "Retry with AI" after a failure → re-issues the same request, shows the new result.
+- [ ] During a live AI call, click Generate again → button is disabled, click is a no-op.
+- [ ] During a live AI call, edit a form field → field is disabled, edit is a no-op.
+- [ ] Live AI call takes >2s → spinner is visible the whole time.
+
+**Storage / history:**
 - [ ] Save to history → entry appears in list, persists after reload.
 - [ ] Delete from history → entry removed, persists after reload.
 - [ ] Click history entry → form populates with its values.
-- [ ] Settings: change default tone, reload, default persists.
-- [ ] Settings: enter API key, reload, key persists.
+- [ ] Inspect a saved entry in DevTools → `schema_version: 1` is present.
+
+**Export:**
+- [ ] Copy to clipboard works in Chrome / Edge / Firefox.
+- [ ] Download as `.md` file works; file opens and contains the prompt only (no API key).
+- [ ] Regenerate with unsaved edits to the output → confirmation dialog appears.
+
+**Settings:**
+- [ ] Change default tone, reload, default persists.
+- [ ] Enter API key, reload tab, key persists in `sessionStorage` (verify in DevTools → Application → Session Storage).
+- [ ] Close tab, reopen → API key is gone (verify it's in `sessionStorage`, not `localStorage`).
+- [ ] Open in a second tab → API key is **not** shared (each tab has its own `sessionStorage`); this is expected and documented in the UI.
+
+**Offline / PWA:**
 - [ ] Install prompt appears in Chrome/Edge; after install, opens standalone.
 - [ ] DevTools → Network → Offline → app still loads and works.
+- [ ] DevTools → Network → Offline → AI mode shows offline banner, "Retry with AI" hidden.
 
 ## File structure
 
@@ -184,13 +331,13 @@ prompt-forge/
 ├── index.html              # App shell
 ├── app.js                  # UI logic
 ├── styles.css              # Styling
-├── engine.js               # Prompt generation
-├── storage.js              # localStorage wrapper
+├── engine.js               # Prompt generation (TEMPLATES, MODEL_PROFILES, META_PROMPTS)
+├── storage.js              # localStorage + sessionStorage wrappers
 ├── export.js               # Copy and download
 ├── manifest.json           # PWA manifest
 ├── sw.js                   # Service worker
 ├── icons/
-│   ├── icon-192.png
+│   ├── icon-192.png        # Placeholder geometric icon for v1
 │   └── icon-512.png
 ├── engine.test.html        # Test harness for engine
 └── docs/
@@ -199,8 +346,18 @@ prompt-forge/
             └── 2026-07-06-prompt-forge-design.md
 ```
 
-## Open questions for implementation phase
+## Decisions made during this revision
 
-- Exact icon design (can use a simple geometric placeholder for v1).
-- Whether to add a "regenerate" button that re-runs the same options.
-- Whether to add export of full history as a single JSON file (deferred — likely v2).
+- **API key storage:** `sessionStorage`, not `localStorage`. Documented in the UI as a deliberate trade-off (UX cost in exchange for a meaningful security improvement over a same-origin XSS). See "Security note" in the Storage section.
+- **Regenerate button:** **in v1.** Lives in the output panel; warns before overwriting unsaved edits.
+- **Meta-prompts:** written deliberately with actual model-specific knowledge, stored in a `META_PROMPTS` constant, and treated as first-class design content (not placeholders).
+- **Creativity:** concrete semantics defined once, referenced from both engine paths. AI path maps it to `temperature` deterministically; rule-based path maps it to a tiered directive.
+- **Schema versioning:** every history entry carries `schema_version: 1`; the storage layer runs a `migrate()` chain so future versions upgrade in place rather than discarding.
+- **Offline + AI:** explicit scenario in error handling — short-circuits the `fetch`, shows a persistent offline banner, hides "Retry with AI" until the `online` event fires.
+
+## Deferred to v2 (intentionally)
+
+- Icon design beyond a simple geometric placeholder.
+- Export of full history as a single JSON file.
+- Aspect-ratio / model-version controls for image targets.
+- Multi-key support (separate Anthropic and OpenAI keys both held in the same session).
