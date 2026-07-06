@@ -16,6 +16,7 @@
   <div id="summary" class="summary"></div>
   <script src="engine.js"></script>
   <script src="storage.js"></script>
+  <script src="attachments.js"></script>
   <script>
     const tests = [];
     function test(name, fn) { tests.push({ name, fn }); }
@@ -351,6 +352,44 @@
     test("test harness supports async test functions", async () => {
       const value = await Promise.resolve(42);
       assertEqual(value, 42);
+    });
+
+    // ---- Attachments tests ----
+    test("attachments: classifyFile identifies images by MIME type", () => {
+      assertEqual(window.PromptAttachments.classifyFile({ name: "photo.jpg", type: "image/jpeg" }), "image");
+      assertEqual(window.PromptAttachments.classifyFile({ name: "photo.png", type: "image/png" }), "image");
+    });
+
+    test("attachments: classifyFile identifies PDFs by MIME type or extension", () => {
+      assertEqual(window.PromptAttachments.classifyFile({ name: "brief.pdf", type: "application/pdf" }), "pdf");
+      assertEqual(window.PromptAttachments.classifyFile({ name: "brief.PDF", type: "" }), "pdf");
+    });
+
+    test("attachments: classifyFile identifies text/code files by extension", () => {
+      assertEqual(window.PromptAttachments.classifyFile({ name: "notes.md", type: "" }), "text");
+      assertEqual(window.PromptAttachments.classifyFile({ name: "script.py", type: "text/x-python" }), "text");
+    });
+
+    test("attachments: classifyFile returns null for unsupported types", () => {
+      assertEqual(window.PromptAttachments.classifyFile({ name: "app.exe", type: "application/octet-stream" }), null);
+    });
+
+    test("attachments: validateNewFile rejects files over 10MB", () => {
+      const r = window.PromptAttachments.validateNewFile({ name: "huge.jpg", type: "image/jpeg", size: 11 * 1024 * 1024 }, 0);
+      assertEqual(r.ok, false);
+      assertIncludes(r.error, "10MB");
+    });
+
+    test("attachments: validateNewFile rejects a 4th file", () => {
+      const r = window.PromptAttachments.validateNewFile({ name: "photo.jpg", type: "image/jpeg", size: 1000 }, 3);
+      assertEqual(r.ok, false);
+      assertIncludes(r.error, "3");
+    });
+
+    test("attachments: validateNewFile accepts a valid image under the limits", () => {
+      const r = window.PromptAttachments.validateNewFile({ name: "photo.jpg", type: "image/jpeg", size: 1000 }, 1);
+      assertEqual(r.ok, true);
+      assertEqual(r.kind, "image");
     });
 
     // ---- Runner ----
