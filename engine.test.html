@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Engine Tests</title>
+  <style>
+    body { font-family: monospace; padding: 1em; }
+    .pass { color: #080; }
+    .fail { color: #c00; }
+    .summary { margin-top: 1em; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Engine Tests</h1>
+  <div id="results"></div>
+  <div id="summary" class="summary"></div>
+  <script src="engine.js"></script>
+  <script>
+    const tests = [];
+    function test(name, fn) { tests.push({ name, fn }); }
+    function assert(cond, msg) { if (!cond) throw new Error(msg || "assertion failed"); }
+    function assertEqual(a, b, msg) { assert(a === b, (msg || "assertEqual") + ` — expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
+    function assertIncludes(haystack, needle, msg) { assert(haystack.includes(needle), (msg || "assertIncludes") + ` — expected to find ${JSON.stringify(needle)} in ${JSON.stringify(haystack)}`); }
+
+    // ---- Tests for this task ----
+    test("claude rule-based output uses XML tags", () => {
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertEqual(r.mode, "rule");
+      assertIncludes(r.prompt, "<task>");
+      assertIncludes(r.prompt, "</task>");
+      assertIncludes(r.prompt, "Explain how DNS works");
+    });
+
+    test("missing task returns error", () => {
+      const r = window.PromptEngine.generate({
+        task: "",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assert(r.prompt === null || (r.warnings && r.warnings.length > 0), "expected null prompt or warnings");
+    });
+
+    // ---- Runner ----
+    window.addEventListener("load", () => {
+      const results = document.getElementById("results");
+      const summary = document.getElementById("summary");
+      let pass = 0, fail = 0;
+      for (const t of tests) {
+        try { t.fn(); pass++; results.innerHTML += `<div class="pass">✓ ${t.name}</div>`; }
+        catch (e) { fail++; results.innerHTML += `<div class="fail">✗ ${t.name}<br>${e.message}</div>`; }
+      }
+      summary.textContent = `${pass} passed, ${fail} failed`;
+      summary.style.color = fail === 0 ? "#080" : "#c00";
+    });
+  </script>
+</body>
+</html>
