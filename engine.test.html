@@ -407,6 +407,28 @@
       assert(result.dataUrl.startsWith("data:image/png;base64,"), "expected a base64 data URL");
     });
 
+    test("attachments: readFile rejects when FileReader fires onerror", async () => {
+      const originalReadAsText = FileReader.prototype.readAsText;
+      FileReader.prototype.readAsText = function () {
+        // Simulate an async read failure the way a real FileReader would:
+        // fire onerror on a later tick, with reader.error left unset so
+        // readFile's fallback `new Error("Failed to read file")` is exercised.
+        setTimeout(() => {
+          if (this.onerror) this.onerror(new ProgressEvent("error"));
+        }, 0);
+      };
+      let caught = null;
+      try {
+        await window.PromptAttachments.readFile(new File(["x"], "bad.txt", { type: "text/plain" }), "text");
+      } catch (e) {
+        caught = e;
+      } finally {
+        FileReader.prototype.readAsText = originalReadAsText;
+      }
+      assert(caught instanceof Error, "expected readFile to reject with an Error when FileReader fires onerror");
+      assertEqual(caught.message, "Failed to read file");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");
