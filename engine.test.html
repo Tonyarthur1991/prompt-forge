@@ -303,6 +303,51 @@
       assertEqual(window.PromptStorage.getSettings().defaultTone, "casual");
     });
 
+    test("storage: migrate passes v1 entry through unchanged", () => {
+      const e = { id: "x", schema_version: 1, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      const out = window.PromptStorage.migrate(e);
+      assertEqual(out.schema_version, 1);
+      assertEqual(out.id, "x");
+    });
+
+    test("storage: migrate returns null for entries with schema_version higher than CURRENT", () => {
+      const originalWarn = console.warn;
+      const warnings = [];
+      console.warn = (...args) => warnings.push(args);
+      const e = { id: "future", schema_version: 999, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      const out = window.PromptStorage.migrate(e);
+      console.warn = originalWarn;
+      assertEqual(out, null);
+    });
+
+    test("storage: migrate treats missing schema_version as v1 (back-compat)", () => {
+      const e = { id: "old", timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      const out = window.PromptStorage.migrate(e);
+      assertEqual(out.schema_version, 1);
+    });
+
+    test("storage: listHistory runs migrate and filters newer-version entries with warning", () => {
+      localStorage.removeItem("pf.history");
+      const future = { id: "future", schema_version: 999, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      const ok = { id: "ok", schema_version: 1, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      localStorage.setItem("pf.history", JSON.stringify([future, ok]));
+      const originalWarn = console.warn;
+      const warnings = [];
+      console.warn = (...args) => warnings.push(args.join(" "));
+      const list = window.PromptStorage.listHistory();
+      console.warn = originalWarn;
+      assertEqual(list.length, 1);
+      assertEqual(list[0].id, "ok");
+      assert(warnings.some(w => w.includes("future") && w.includes("999")), "expected console warning naming the entry");
+    });
+
+    test("storage: API key is in sessionStorage, not localStorage", () => {
+      window.PromptStorage.setApiKey("sk-ant-test");
+      assertEqual(sessionStorage.getItem("pf.apiKey"), "sk-ant-test");
+      assertEqual(localStorage.getItem("pf.apiKey"), null);
+      window.PromptStorage.clearApiKey();
+    });
+
     // ---- Runner ----
     window.addEventListener("load", () => {
       const results = document.getElementById("results");

@@ -30,7 +30,18 @@
   function listHistory() {
     const arr = _readJSON(localStorage, HISTORY_KEY) || [];
     if (!Array.isArray(arr)) return [];
-    return arr;
+    const out = [];
+    for (const entry of arr) {
+      const migrated = migrate(entry);
+      if (migrated === null) {
+        const id = entry && entry.id !== undefined ? String(entry.id) : "(unknown)";
+        const ver = entry && entry.schema_version !== undefined ? String(entry.schema_version) : "(missing)";
+        console.warn(`storage: filtering history entry with unrecognized schema_version — id=${id} schema_version=${ver}`);
+        continue;
+      }
+      out.push(migrated);
+    }
+    return out;
   }
 
   function saveEntry(entry) {
