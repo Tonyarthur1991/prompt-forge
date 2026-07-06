@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prompt Forge</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#1f2430">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>Prompt Forge</h1>
+    <nav class="tabs" id="tabs">
+      <button data-tab="generate" class="active">Generate</button>
+      <button data-tab="history">History</button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+  </header>
+
+  <div id="offline-banner" class="offline-banner hidden">You are offline. AI mode is unavailable; rule-based mode still works.</div>
+
+  <main>
+    <!-- Generate panel -->
+    <section id="panel-generate" class="panel" data-panel="generate">
+      <h2>Generate a prompt</h2>
+
+      <label for="task">Task description <span style="font-weight:normal;color:#6a7180;">(up to 4,000 characters, ~700 words)</span></label>
+      <textarea id="task" rows="5" maxlength="4000" placeholder="Describe what you want the AI to do…" title="Up to 4,000 characters (~700 words)."></textarea>
+      <div id="counter" class="counter">0 / 4000</div>
+
+      <div class="row">
+        <div>
+          <label for="target">Target model</label>
+          <select id="target">
+            <option value="claude">Claude</option>
+            <option value="chatgpt">ChatGPT</option>
+            <option value="midjourney">Midjourney</option>
+            <option value="stable_diffusion">Stable Diffusion</option>
+          </select>
+        </div>
+        <div>
+          <label for="mode">Mode</label>
+          <select id="mode">
+            <option value="rule">Rule-based (offline)</option>
+            <option value="ai">AI-powered (uses your key)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label for="tone">Tone</label>
+          <select id="tone">
+            <option value="neutral">Neutral</option>
+            <option value="professional">Professional</option>
+            <option value="casual">Casual</option>
+            <option value="technical">Technical</option>
+            <option value="friendly">Friendly</option>
+          </select>
+        </div>
+        <div>
+          <label for="length">Length</label>
+          <select id="length">
+            <option value="short">Short</option>
+            <option value="medium" selected>Medium</option>
+            <option value="long">Long</option>
+          </select>
+        </div>
+      </div>
+
+      <label for="creativity">Creativity: <span id="creativity-value">5</span> / 10</label>
+      <input type="range" id="creativity" min="0" max="10" value="5">
+
+      <button id="generate" class="primary">Generate</button>
+    </section>
+
+    <!-- Output panel -->
+    <section class="panel">
+      <h2>Output</h2>
+      <div id="warnings" class="warnings hidden"><ul></ul></div>
+      <div id="output" class="output-box" contenteditable="true" spellcheck="false"></div>
+      <div class="output-actions">
+        <button id="regenerate" class="secondary">Regenerate</button>
+        <button id="copy" class="secondary">Copy</button>
+        <button id="download" class="secondary">Download .md</button>
+        <button id="save" class="secondary">Save to history</button>
+      </div>
+    </section>
+
+    <!-- History panel -->
+    <section id="panel-history" class="panel hidden" data-panel="history" style="grid-column: 1 / -1;">
+      <h2>History</h2>
+      <ul id="history-list" class="history-list"></ul>
+    </section>
+
+    <!-- Settings panel -->
+    <section id="panel-settings" class="panel hidden" data-panel="settings" style="grid-column: 1 / -1;">
+      <h2>Settings</h2>
+
+      <div class="settings-row">
+        <label for="api-key">API key (Anthropic or OpenAI)</label>
+      </div>
+      <div class="settings-row">
+        <input type="password" id="api-key" placeholder="sk-ant-… or sk-…">
+        <button id="toggle-key-vis" class="secondary">Show</button>
+        <button id="clear-key" class="secondary" disabled>Clear</button>
+      </div>
+      <div class="security-note">
+        Your API key is stored in this browser tab only and is cleared when you close the tab. It is not synced or sent anywhere except to the AI provider you select.
+        <details>
+          <summary>Why?</summary>
+          <p>localStorage is readable by any JavaScript on the page, so a single XSS vector could exfiltrate a key that persists indefinitely. sessionStorage is scoped to this tab, so a same-origin XSS would have access only while the tab is open. You re-enter the key each session in exchange for a meaningful security improvement.</p>
+        </details>
+      </div>
+
+      <div class="row" style="margin-top: 1em;">
+        <div>
+          <label for="default-mode">Default mode</label>
+          <select id="default-mode">
+            <option value="rule">Rule-based</option>
+            <option value="ai">AI-powered</option>
+          </select>
+        </div>
+        <div>
+          <label for="default-tone">Default tone</label>
+          <select id="default-tone">
+            <option value="neutral">Neutral</option>
+            <option value="professional">Professional</option>
+            <option value="casual">Casual</option>
+            <option value="technical">Technical</option>
+            <option value="friendly">Friendly</option>
+          </select>
+        </div>
+        <div>
+          <label for="default-creativity">Default creativity</label>
+          <input type="number" id="default-creativity" min="0" max="10" value="5">
+        </div>
+      </div>
+
+      <button id="save-settings" class="primary" style="margin-top: 1em;">Save settings</button>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="engine.js"></script>
+  <script src="storage.js"></script>
+  <script src="export.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
