@@ -57,7 +57,7 @@ attachments: [
 
 A new internal function, `analyzeAttachments(options)`, runs **before** the existing rule-based/AI branching, for both `mode: "rule"` and `mode: "ai"`:
 
-1. **Text attachments**: no network call. `textContent` is capped at 20,000 characters; if longer, truncate and add a warning (*"`<filename>` was truncated to the first 20,000 characters."*). The (possibly truncated) content is appended to a running "attachment context" string.
+1. **Text attachments**: no network call. `textContent` is capped at 50,000 characters; if longer, truncate and add a warning (*"`<filename>` was truncated to the first 50,000 characters."*). The (possibly truncated) content is appended to a running "attachment context" string.
 2. **Image attachments**: requires a configured API key (Anthropic or OpenAI — whichever is present; if both are present, prefer Anthropic for consistency with the primary target-model logic). If no key → warning (*"No API key set — could not analyze `<filename>`; continuing without it."*), skip. If offline (`options.isOnline === false`) → warning (*"You appear to be offline — could not analyze `<filename>`; continuing without it."*), skip, no `fetch` issued (mirrors the existing offline short-circuit). Otherwise, call the provider's vision endpoint with a fixed system instruction ("Describe this image in 2-3 sentences, focusing on subject, style, and composition — this description will be used to help write an image-generation prompt.") and append the returned description to the attachment context. On call failure (non-2xx or network error): warning (*"Could not analyze `<filename>` (`<status or error>`) — continuing without it."*), skip.
 3. **PDF attachments**: requires an Anthropic key specifically, regardless of the selected `targetModel`. If no Anthropic key is configured (no key at all, or only an OpenAI key) → warning (*"PDF attachments require an Anthropic API key — ignoring `<filename>`."*), skip. Otherwise call Anthropic's Messages API with a `document` content block (base64 PDF) and the same describe-style instruction; append the description. Same offline short-circuit and failure-warning behavior as images.
 4. The function returns `{ augmentedTask, warnings }`, where `augmentedTask` is the original `options.task` with an appended section if any attachment context was produced:
@@ -91,14 +91,14 @@ The existing 4,000-character `<textarea>` cap and counter (`index.html`/`app.js`
 | PDF attached, only OpenAI key (or no key) | Warning naming the Anthropic-key requirement, skipped |
 | Vision/PDF analysis call fails | Warning with status/error, skipped |
 | Offline with image/PDF attached | Warning (offline-specific wording), skipped, no `fetch` issued |
-| Text attachment >20,000 chars | Truncated, warning, truncated content still used |
+| Text attachment >50,000 chars | Truncated, warning, truncated content still used |
 
 All of the above are non-fatal: `generate()` always returns a prompt built from at least the typed task text, per the existing "degrade gracefully" philosophy already used for AI-mode failures.
 
 ## Testing
 
 Extend `engine.test.html` with:
-- Text attachment inlining (short and >20,000-char truncation case).
+- Text attachment inlining (short and >50,000-char truncation case).
 - Image attachment: no key → warning + rule-based/AI result still produced; mocked `fetch` success → description appears in `augmentedTask`; mocked `fetch` failure → warning naming the failure, attachment skipped.
 - PDF attachment: OpenAI-key-only → warning naming Anthropic-key requirement, skipped; Anthropic key + mocked success → description appended.
 - Offline + image/PDF attached → warning, no `fetch` issued (same pattern as the existing offline test).
