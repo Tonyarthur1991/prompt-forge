@@ -99,6 +99,80 @@
       assertIncludes(r.prompt, "interpretive risks");
     });
 
+    test("chatgpt rule-based output uses markdown sections", () => {
+      const r = window.PromptEngine.generate({
+        task: "Explain how DNS works",
+        targetModel: "chatgpt",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertEqual(r.mode, "rule");
+      assertIncludes(r.prompt, "## Task");
+      assertIncludes(r.prompt, "## Style");
+      assertIncludes(r.prompt, "## Output");
+      assertIncludes(r.prompt, "expert assistant");
+      assertIncludes(r.prompt, "Explain how DNS works");
+    });
+
+    test("midjourney rule-based strips conversational phrases and appends flags", () => {
+      const r = window.PromptEngine.generate({
+        task: "Please, can you make an image of a serene mountain landscape at dawn?",
+        targetModel: "midjourney",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertEqual(r.mode, "rule");
+      assert(!r.prompt.toLowerCase().startsWith("please"), "should strip 'please'");
+      assert(!r.prompt.toLowerCase().includes("can you"), "should strip 'can you'");
+      assertIncludes(r.prompt, "serene mountain landscape at dawn");
+      assertIncludes(r.prompt, "--ar 16:9");
+      assertIncludes(r.prompt, "--v 6");
+    });
+
+    test("stable diffusion rule-based uses comma-separated label tags", () => {
+      const r = window.PromptEngine.generate({
+        task: "a fox in a snowy forest",
+        targetModel: "stable_diffusion",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertEqual(r.mode, "rule");
+      assertIncludes(r.prompt, "subject: a fox in a snowy forest");
+      assertIncludes(r.prompt, "style:");
+      assertIncludes(r.prompt, "quality: masterpiece");
+      assertIncludes(r.prompt, "# negative:");
+    });
+
+    test("technical tone with image target is overridden to neutral with warning", () => {
+      const r = window.PromptEngine.generate({
+        task: "a futuristic cityscape",
+        targetModel: "midjourney",
+        tone: "technical",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("technical")), "expected tone-override warning");
+    });
+
+    test("visual task on text target produces soft warning", () => {
+      const r = window.PromptEngine.generate({
+        task: "draw a picture of a cat",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("image") || w.toLowerCase().includes("midjourney")), "expected visual-on-text warning");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", () => {
       const results = document.getElementById("results");
