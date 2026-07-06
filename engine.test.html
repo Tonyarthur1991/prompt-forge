@@ -15,6 +15,7 @@
   <div id="results"></div>
   <div id="summary" class="summary"></div>
   <script src="engine.js"></script>
+  <script src="storage.js"></script>
   <script>
     const tests = [];
     function test(name, fn) { tests.push({ name, fn }); }
@@ -260,6 +261,46 @@
       assertEqual(r.mode, "rule");
       assertEqual(fetchCalled, false, "fetch should not be called when offline");
       assert(r.warnings && r.warnings.some(w => w.toLowerCase().includes("offline")), "expected offline warning");
+    });
+
+    // ---- Storage tests ----
+    test("storage: listHistory returns [] when no history", () => {
+      localStorage.removeItem("pf.history");
+      const list = window.PromptStorage.listHistory();
+      assert(Array.isArray(list), "expected array");
+      assertEqual(list.length, 0);
+    });
+
+    test("storage: saveEntry then listHistory returns the entry", () => {
+      localStorage.removeItem("pf.history");
+      const entry = { id: "test-1", schema_version: 1, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" };
+      const r = window.PromptStorage.saveEntry(entry);
+      assertEqual(r.ok, true);
+      const list = window.PromptStorage.listHistory();
+      assertEqual(list.length, 1);
+      assertEqual(list[0].id, "test-1");
+    });
+
+    test("storage: deleteEntry removes the entry", () => {
+      localStorage.removeItem("pf.history");
+      window.PromptStorage.saveEntry({ id: "a", schema_version: 1, timestamp: 1, task: "x", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "y", modeUsed: "rule" });
+      window.PromptStorage.saveEntry({ id: "b", schema_version: 1, timestamp: 2, task: "z", target: "claude", tone: "neutral", length: "short", creativity: 5, result: "w", modeUsed: "rule" });
+      window.PromptStorage.deleteEntry("a");
+      const list = window.PromptStorage.listHistory();
+      assertEqual(list.length, 1);
+      assertEqual(list[0].id, "b");
+    });
+
+    test("storage: getSettings returns {} when no settings", () => {
+      localStorage.removeItem("pf.settings");
+      const s = window.PromptStorage.getSettings();
+      assertEqual(typeof s, "object");
+    });
+
+    test("storage: saveSettings then getSettings returns the settings", () => {
+      localStorage.removeItem("pf.settings");
+      window.PromptStorage.saveSettings({ defaultTone: "casual" });
+      assertEqual(window.PromptStorage.getSettings().defaultTone, "casual");
     });
 
     // ---- Runner ----
