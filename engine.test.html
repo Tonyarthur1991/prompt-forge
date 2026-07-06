@@ -348,13 +348,18 @@
       window.PromptStorage.clearApiKey();
     });
 
+    test("test harness supports async test functions", async () => {
+      const value = await Promise.resolve(42);
+      assertEqual(value, 42);
+    });
+
     // ---- Runner ----
-    window.addEventListener("load", () => {
+    window.addEventListener("load", async () => {
       const results = document.getElementById("results");
       const summary = document.getElementById("summary");
       let pass = 0, fail = 0;
       for (const t of tests) {
-        try { t.fn(); pass++; results.innerHTML += `<div class="pass">✓ ${t.name}</div>`; }
+        try { await t.fn(); pass++; results.innerHTML += `<div class="pass">✓ ${t.name}</div>`; }
         catch (e) { fail++; results.innerHTML += `<div class="fail">✗ ${t.name}<br>${e.message}</div>`; }
       }
       summary.textContent = `${pass} passed, ${fail} failed`;
