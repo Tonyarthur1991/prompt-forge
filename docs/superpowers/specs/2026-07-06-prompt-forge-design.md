@@ -52,9 +52,31 @@ Four well-bounded modules, each with one clear responsibility:
 - Wrapper over `localStorage` for **history** and **settings** (non-sensitive).
 - Wrapper over `sessionStorage` for the **API key only** — see security note below.
 - Two `localStorage` namespaces: `pf.history` (array of entries) and `pf.settings` (object).
-- Exposes: `listHistory()`, `saveEntry(entry)`, `deleteEntry(id)`, `getSettings()`, `saveSettings(settings)`, `getApiKey()`, `setApiKey(key)`, `clearApiKey()`.
+- Exposes: `listHistory()`, `saveEntry(entry)`, `deleteEntry(id)`, `getSettings()`, `saveSettings(settings)`, `getApiKey()`, `setApiKey(key)`, `clearApiKey()`, and `migrate(entry)`. Also exports a constant `CURRENT_SCHEMA_VERSION = 1`.
 - Each entry: `{ id, schema_version: 1, timestamp, task, target, tone, length, creativity, result, modeUsed }`.
-- **Schema versioning:** every entry carries an explicit `schema_version` integer, starting at `1`. The storage layer's `listHistory` runs each entry through a `migrate(entry)` function before returning. v1 is the identity function. When a future version introduces changes, the migrator will be a chain (`v1 → v2 → v3 ...`) so older entries are upgraded in place, not discarded. An entry whose `schema_version` is unrecognized (i.e. newer than the current app's max) is filtered out with a console warning — this is the only case where filtering is correct, since a future-version entry's shape cannot be safely displayed.
+- **Schema versioning:** every entry carries an explicit `schema_version` integer, starting at `1`. The storage layer exports a `migrate(entry)` function that returns an entry at the current `CURRENT_SCHEMA_VERSION` (constant defined in `storage.js`, starting at `1`).
+
+  **`migrate()` semantics (specified):**
+  - `migrate(entry)` is **pure and in-memory**. It does not read from or write to storage. It takes an entry and returns an entry (possibly a new object, possibly the same one).
+  - Called by `listHistory()` for each entry before returning. The stored array on disk is **not** rewritten on load.
+  - An entry is rewritten on disk only when the user does something that triggers `saveEntry` (e.g. adds a new entry, edits-and-resaves an old one). At that point the entry is saved at `CURRENT_SCHEMA_VERSION`.
+  - **Hypothetical v1→v2 example** (for the implementer, not for v1 code): if v2 renames `target` → `targetModel` and makes `creativity` optional, the chain looks like:
+    ```js
+    function migrate(entry) {
+      let e = entry;
+      if (e.schema_version === 1) e = v1toV2(e);
+      if (e.schema_version === 2) e = v2toV3(e); // and so on
+      if (e.schema_version > CURRENT_SCHEMA_VERSION) return null; // filter out
+      return e;
+    }
+    function v1toV2(e) {
+      const { target, ...rest } = e;
+      return { ...rest, targetModel: target, schema_version: 2 };
+    }
+    ```
+    The chain is linear (`v1 → v2 → v3 …`), not a lookup table, so each step can contain arbitrary logic.
+  - `listHistory` calls `migrate` for each entry and **filters out** any entry for which `migrate` returns `null` (with a console warning naming the entry's `id` and `schema_version`).
+  - Filtering is only correct for entries with a `schema_version` *newer* than the app knows about. Older-than-known entries are upgraded; newer-than-known entries are filtered. Missing `schema_version` is treated as `1` (back-compat for any pre-versioning entries that slipped through from an earlier prototype).
 - Handles serialization and graceful handling of malformed/older entries.
 
 **Security note — API key storage (deliberate trade-off):**
@@ -105,9 +127,11 @@ Other defensive measures:
 The output panel includes a **Regenerate** button next to **Copy** and **Download**. It re-runs the engine with the current form values, replacing the displayed output. If the user has edited the output `<textarea>` after generation, the engine warns before overwriting: `"Your edits to the output will be lost. Regenerate anyway?"` (Yes / Cancel). Regenerate reuses the same loading-state and disabled-form behavior as the initial Generate. Regenerate is **in scope for v1** — it is the most common repeat action in the workflow and rebuilding it from "click Generate again" is a poor UX.
 
 ### Settings
-- API key, default mode, default tone.
-- API key is stored in `localStorage` under `pf.settings.apiKey`. (Caveat documented in the UI: stored in plain text locally; clearing browser data removes it.)
-- UI reads via `storage.getSettings()` and saves via `storage.saveSettings()`.
+- Settings panel exposes: API key, default mode, default tone, default creativity, plus a "Clear API key" button.
+- API key is stored in **`sessionStorage` under `pf.apiKey`**, *not* in `localStorage`. The Settings section here must agree with the "Security note" in the Storage section above; if they ever diverge, the Storage section's security note is authoritative. (Caveat displayed in the UI: stored for the current tab only; closing the tab clears it; not synced anywhere.)
+- Non-sensitive settings (default mode, default tone, default creativity) are stored in `localStorage` under `pf.settings`.
+- UI reads via `storage.getSettings()` / `storage.saveSettings()` for non-sensitive settings and `storage.getApiKey()` / `storage.setApiKey()` / `storage.clearApiKey()` for the key.
+- The "Clear API key" button calls `storage.clearApiKey()` and shows a toast: "API key cleared." It is rendered in the settings panel, immediately under the key input, and is disabled when no key is set.
 
 ### Offline / install
 - On first load, service worker registers and caches the app shell.
@@ -129,7 +153,7 @@ The four sections, in order:
 #### Model profiles
 
 **Claude (`MODEL_PROFILES.claude`):**
-- System frame: `"You are Claude, an AI assistant made by Anthropic. Think carefully and respond with substantive content. Prefer structured output when the user asks for lists, plans, or analysis."`
+- System frame is the model's *working contract*, not a self-introduction. Claude already knows what it is, and in the AI-path case (where Claude is acting as a prompt engineer) a self-introduction is actively confusing. Use: `"Think carefully and respond with substantive content. Prefer structured output when the user asks for lists, plans, or analysis."`
 - Uses XML tags to delimit sections: `<task>`, `<context>`, `<constraints>`, `<output_format>`, `<example>` (optional).
 - Output envelope includes an explicit stop condition: `"After your response, stop. Do not continue with follow-up suggestions or questions unless explicitly asked."`
 - Long-task heuristic: if `length === "long"`, append `"Be thorough. If the answer would exceed 500 words, organize it with headers and consider a brief summary at the top."`
@@ -243,13 +267,15 @@ Direct browser-origin requests to Anthropic require the `anthropic-dangerous-dir
 - 9–10: include all of the above plus mood/atmosphere tags and `--chaos` flag (for Midjourney) or `(creative:1.3)` weighting (for Stable Diffusion).
 
 **AI path:**
-- Anthropic: passed as a parameter named `temperature` in the request body. Mapping: `temperature = 0.2 + (creativity * 0.08)`, clamped to `[0, 1]`. So 0→0.2, 5→0.6, 10→1.0. This is also reflected in the meta-prompt as guidance, but the temperature is the deterministic lever.
-- OpenAI: same `temperature` parameter, same mapping. Also reflected in the meta-prompt.
+- Anthropic: passed as the `temperature` parameter in the request body. Mapping: `temperature = 0.2 + (creativity * 0.08)`, clamped to `[0, 1]` (Anthropic's documented max for Claude 4.x). So 0→0.2, 5→0.6, 10→1.0.
+- OpenAI: passed as the `temperature` parameter, with a **separate** mapping that uses OpenAI's wider [0, 2] range: `temperature = 0.2 + (creativity * 0.18)`, clamped to `[0, 2]`. So 0→0.2, 5→1.1, 10→2.0. The provider-specific mappings are defined in a `TEMPERATURE_MAP` constant keyed by provider so they can be tuned without changing logic.
+- The mapping is also reflected as guidance in the meta-prompt, but the temperature setting is the deterministic lever.
 - Creativity is never silently ignored in the AI path — even when the meta-prompt does the bulk of the work, the temperature setting changes the output distribution.
 
 ## Error handling
 
 - **AI call fails** (network error, 401, 429, 5xx): engine returns rule-based result with `warnings: ["AI call failed ({status}) — used rule-based mode instead"]`. UI shows warning strip and a "Retry with AI" button.
+- **"Retry with AI" behaviour (specified):** on click, the engine is re-invoked with the **current form state**, not the state at the time of the original failure. This is consistent with how Generate works and is the principle-of-least-surprise option, since the form fields are re-enabled after a failure and the user may have edited them in the interim. If the user has not edited anything, Retry is equivalent to re-clicking Generate. Retry uses the same disabled-button and disabled-form behaviour as the initial Generate.
 - **API key missing** with AI mode selected: engine returns rule-based result with `warnings: ["No API key set — used rule-based mode"]`. UI also shows a link to settings.
 - **AI mode + offline:** if `navigator.onLine` is `false` at the moment the user clicks Generate with AI mode selected, the engine short-circuits the AI call (no `fetch` issued) and returns the rule-based result with `warnings: ["You appear to be offline — used rule-based mode. AI mode requires a network connection."]`. The UI also shows a persistent offline banner at the top of the app while `navigator.onLine` is false, so the user is not surprised. The "Retry with AI" button is hidden while offline; it reappears when the browser fires the `online` event.
 - **localStorage quota exceeded**: `storage.saveEntry` catches the exception, returns `{ ok: false, error: "quota" }`. UI shows a toast: "Storage full — delete some history entries."
@@ -262,7 +288,7 @@ Direct browser-origin requests to Anthropic require the `anthropic-dangerous-dir
 No heavy test framework — this is plain JS in a small app. Use a self-contained test harness.
 
 ### `engine.test.html`
-- A standalone HTML page that loads `engine.js` and runs assertions, printing pass/fail to the DOM.
+- A standalone HTML page that loads `engine.js`, `storage.js`, and runs assertions, printing pass/fail to the DOM.
 - Tests cover:
   - Rule-based output for each of the four target models.
   - Refinement heuristic: short task produces a warning.
@@ -270,6 +296,7 @@ No heavy test framework — this is plain JS in a small app. Use a self-containe
   - AI mode with no key returns rule-based result with a warning.
   - Malformed options (missing task) returns a sensible error.
   - Tone override heuristic for image targets.
+  - **Storage `migrate()`:** v1 entry passes through unchanged (returns a structurally-identical object with `schema_version: 1`). Entry with `schema_version` higher than `CURRENT_SCHEMA_VERSION` causes `listHistory()` to filter that entry out and log a console warning naming the entry's `id` and `schema_version`. Entry missing `schema_version` is treated as v1 (back-compat).
 
 ### Manual test checklist
 
@@ -348,12 +375,19 @@ prompt-forge/
 
 ## Decisions made during this revision
 
-- **API key storage:** `sessionStorage`, not `localStorage`. Documented in the UI as a deliberate trade-off (UX cost in exchange for a meaningful security improvement over a same-origin XSS). See "Security note" in the Storage section.
-- **Regenerate button:** **in v1.** Lives in the output panel; warns before overwriting unsaved edits.
-- **Meta-prompts:** written deliberately with actual model-specific knowledge, stored in a `META_PROMPTS` constant, and treated as first-class design content (not placeholders).
-- **Creativity:** concrete semantics defined once, referenced from both engine paths. AI path maps it to `temperature` deterministically; rule-based path maps it to a tiered directive.
-- **Schema versioning:** every history entry carries `schema_version: 1`; the storage layer runs a `migrate()` chain so future versions upgrade in place rather than discarding.
-- **Offline + AI:** explicit scenario in error handling — short-circuits the `fetch`, shows a persistent offline banner, hides "Retry with AI" until the `online` event fires.
+Each decision is paired with the alternative that was rejected and the reason. This section is the rationale log for v1.
+
+- **API key storage in `sessionStorage`, not `localStorage`.** Alternative: store in `localStorage` for convenience (persists across sessions, no re-entry). Rejected because `localStorage` is readable by any JS on the page, so a single same-origin XSS vector exfiltrates a key that persists indefinitely. `sessionStorage` limits the blast radius to the active tab; the user pays a small UX cost (re-enter the key each session) for a meaningful security improvement.
+
+- **Regenerate button is in v1.** Alternative: defer to v2 and have users re-click Generate. Rejected because Regenerate is the most common repeat action in the workflow, and "click Generate again" is ambiguous after the user has edited the output (does it overwrite the edits? — and the warning-before-overwrite dialog is the natural Regenerate behavior). Implementing it now is cheap; deferring it means rewriting the data flow later.
+
+- **Meta-prompts encode model-specific structure (XML tags for Claude, markdown sections for ChatGPT) rather than generic rewrite instructions.** Alternative: a single generic system prompt that mentions the model by name. Rejected because the meta-prompts are the engine's most important path and generic framing produced visibly undifferentiated output (the user's first review called this out specifically — a generic meta-prompt is the failure mode we're designing against).
+
+- **Creativity maps to a temperature parameter in the AI path, with a provider-specific formula.** Alternative: ignore creativity in the AI path and let the meta-prompt handle it. Rejected because the meta-prompt only influences the prompt being generated, not the meta-call that generates it. A user setting creativity=10 should see a measurably different output distribution than creativity=2, and the temperature parameter is the lever that does that.
+
+- **Schema versioning is in v1 from the start, with `migrate()` as a pure in-memory chain.** Alternative: add versioning when v2 is needed. Rejected because every existing entry becomes legacy on the day versioning is introduced, and the v2 implementation is then forced to write a one-shot migration. Starting with `schema_version: 1` and an identity `migrate()` costs almost nothing now and avoids that cliff.
+
+- **Offline + AI mode: short-circuit the `fetch` and surface a banner, rather than letting the request hang and fail with a generic network error.** Alternative: let the request fail naturally and rely on the existing AI-failure path. Rejected because offline is a known, expected state (the app installs as a PWA, the whole point is offline use) and a generic "AI call failed" warning is confusing in that case. A specific offline warning is more honest.
 
 ## Deferred to v2 (intentionally)
 
