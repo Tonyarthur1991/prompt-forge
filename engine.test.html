@@ -50,6 +50,55 @@
       assert(r.prompt === null || (r.warnings && r.warnings.length > 0), "expected null prompt or warnings");
     });
 
+    test("claude long length adds thoroughness directive", () => {
+      const r = window.PromptEngine.generate({
+        task: "Write a guide to remote work",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "long",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertIncludes(r.prompt, "Be thorough");
+    });
+
+    test("claude code-related task prepends 'Think step by step'", () => {
+      const r = window.PromptEngine.generate({
+        task: "Write a function that reverses a linked list",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+      });
+      assertIncludes(r.prompt, "Think step by step");
+      assertIncludes(r.prompt, "function that reverses a linked list");
+    });
+
+    test("claude creativity 0 includes literal directive", () => {
+      const r = window.PromptEngine.generate({
+        task: "List three fruits",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "short",
+        creativity: 0,
+        mode: "rule",
+      });
+      assertIncludes(r.prompt, "literal and deterministic");
+    });
+
+    test("claude creativity 10 includes interpretive-risks directive", () => {
+      const r = window.PromptEngine.generate({
+        task: "List three fruits",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "short",
+        creativity: 10,
+        mode: "rule",
+      });
+      assertIncludes(r.prompt, "interpretive risks");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", () => {
       const results = document.getElementById("results");
