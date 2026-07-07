@@ -51,7 +51,7 @@
       const icon = a.kind === "image"
         ? `<img src="${a.dataUrl}" alt="">`
         : `<span class="chip-icon">${a.kind === "pdf" ? "📄" : "📝"}</span>`;
-      const safeName = a.name.replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+      const safeName = a.name.replace(/[<>&"']/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[c]));
       return `<div class="attachment-chip" data-index="${i}" title="${safeName}"><span class="chip-icon-wrap">${icon}</span><span class="chip-name">${safeName}</span><button class="chip-remove" data-remove="${i}" aria-label="Remove ${safeName}" title="Remove">✕</button></div>`;
     }).join("");
   }
