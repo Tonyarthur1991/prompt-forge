@@ -473,6 +473,79 @@
       assertIncludes(r.prompt, "hello");
     });
 
+    test("image attachment with no API key is skipped with a warning", async () => {
+      const r = await window.PromptEngine.generate({
+        task: "Describe this scene",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "",
+        attachments: [{ kind: "image", name: "photo.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      assert(r.warnings.some(w => w.includes("No API key set") && w.includes("photo.jpg")), "expected no-key warning naming the file");
+      assertIncludes(r.prompt, "Describe this scene");
+    });
+
+    test("image attachment is skipped with a warning when offline", async () => {
+      let fetchCalled = false;
+      const realFetch = window.fetch;
+      window.fetch = () => { fetchCalled = true; return Promise.reject(new Error("should not be called")); };
+      const r = await window.PromptEngine.generate({
+        task: "Describe this scene",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        isOnline: false,
+        attachments: [{ kind: "image", name: "photo.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assertEqual(fetchCalled, false, "fetch should not be called when offline");
+      assert(r.warnings.some(w => w.toLowerCase().includes("offline") && w.includes("photo.jpg")), "expected offline warning naming the file");
+    });
+
+    test("image attachment analysis success is folded into the prompt", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ content: [{ text: "A red bicycle leaning against a brick wall." }] }),
+      });
+      const r = await window.PromptEngine.generate({
+        task: "Write a prompt inspired by this photo",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "image", name: "photo.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assertIncludes(r.prompt, "A red bicycle leaning against a brick wall.");
+    });
+
+    test("image attachment analysis failure is skipped with a warning naming the status", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({}) });
+      const r = await window.PromptEngine.generate({
+        task: "Write a prompt inspired by this photo",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "image", name: "photo.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assert(r.warnings.some(w => w.includes("photo.jpg") && w.includes("401")), "expected failure warning naming file and status");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");

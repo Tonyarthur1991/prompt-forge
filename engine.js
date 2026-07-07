@@ -207,6 +207,69 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
     }));
   }
 
+  const ATTACHMENT_DESCRIBE_INSTRUCTION = "Describe this image in 2-3 sentences, focusing on subject, style, and composition — this description will be used to help write an image-generation prompt.";
+
+  function splitDataUrl(dataUrl) {
+    const match = /^data:([^;]+);base64,(.*)$/.exec(dataUrl || "");
+    if (!match) return { mediaType: "application/octet-stream", base64: "" };
+    return { mediaType: match[1], base64: match[2] };
+  }
+
+  function keyProviderFor(apiKey) {
+    if (!apiKey) return null;
+    if (apiKey.startsWith("sk-ant-")) return "anthropic";
+    if (apiKey.startsWith("sk-")) return "openai";
+    return null;
+  }
+
+  function callAnthropicVision(apiKey, dataUrl) {
+    const { mediaType, base64 } = splitDataUrl(dataUrl);
+    return fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        max_tokens: 300,
+        messages: [{
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: mediaType, data: base64 } },
+            { type: "text", text: ATTACHMENT_DESCRIBE_INSTRUCTION },
+          ],
+        }],
+      }),
+    }).then(r => r.json().then(body => {
+      if (!r.ok) throw new Error(String(r.status));
+      return body.content && body.content[0] && body.content[0].text ? body.content[0].text.trim() : "";
+    }));
+  }
+
+  function callOpenAIVision(apiKey, dataUrl) {
+    return fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + apiKey },
+      body: JSON.stringify({
+        model: "gpt-4o-mini",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: ATTACHMENT_DESCRIBE_INSTRUCTION },
+            { type: "image_url", image_url: { url: dataUrl } },
+          ],
+        }],
+        max_tokens: 300,
+      }),
+    }).then(r => r.json().then(body => {
+      if (!r.ok) throw new Error(String(r.status));
+      return body.choices && body.choices[0] && body.choices[0].message ? body.choices[0].message.content.trim() : "";
+    }));
+  }
+
   const ATTACHMENT_MAX_TEXT_CHARS = 50000;
 
   function analyzeAttachments(task, options) {
@@ -223,8 +286,39 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
         textParts.push(content);
       }
     }
-    const augmentedTask = textParts.length === 0 ? task : task + "\n\n[Attached context]\n" + textParts.join("\n");
-    return { augmentedTask: augmentedTask, warnings: warnings };
+
+    function buildAugmented(imageDescriptions) {
+      const contextParts = textParts.concat(imageDescriptions).filter(Boolean);
+      if (contextParts.length === 0) return task;
+      return task + "\n\n[Attached context]\n" + contextParts.join("\n");
+    }
+
+    const imageAttachments = attachments.filter(a => a.kind === "image");
+    if (imageAttachments.length === 0) {
+      return { augmentedTask: buildAugmented([]), warnings: warnings };
+    }
+
+    const keyProvider = keyProviderFor(options.apiKey);
+    const imagePromises = imageAttachments.map(a => {
+      if (!keyProvider) {
+        warnings.push(`No API key set — could not analyze "${a.name}"; continuing without it.`);
+        return Promise.resolve(null);
+      }
+      if (options.isOnline === false) {
+        warnings.push(`You appear to be offline — could not analyze "${a.name}"; continuing without it.`);
+        return Promise.resolve(null);
+      }
+      const call = keyProvider === "anthropic" ? callAnthropicVision(options.apiKey, a.dataUrl) : callOpenAIVision(options.apiKey, a.dataUrl);
+      return call.catch(err => {
+        warnings.push(`Could not analyze "${a.name}" (${err && err.message ? err.message : "error"}) — continuing without it.`);
+        return null;
+      });
+    });
+
+    return Promise.all(imagePromises).then(imageDescriptions => ({
+      augmentedTask: buildAugmented(imageDescriptions.filter(Boolean)),
+      warnings: warnings,
+    }));
   }
 
   function continueGenerate(options, task, warnings) {
