@@ -560,6 +560,20 @@
       assert(r.warnings.some(w => w.includes("Anthropic API key") && w.includes("brief.pdf")), "expected Anthropic-key-required warning naming the file");
     });
 
+    test("PDF attachment with no API key at all is skipped with a warning", async () => {
+      const r = await window.PromptEngine.generate({
+        task: "Summarize this brief",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "",
+        attachments: [{ kind: "pdf", name: "brief.pdf", dataUrl: "data:application/pdf;base64,abc" }],
+      });
+      assert(r.warnings.some(w => w.includes("Anthropic API key") && w.includes("brief.pdf")), "expected Anthropic-key-required warning naming the file even when no key is set at all");
+    });
+
     test("PDF attachment analysis success is folded into the prompt", async () => {
       const realFetch = window.fetch;
       window.fetch = () => Promise.resolve({
