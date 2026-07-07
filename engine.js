@@ -270,6 +270,33 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
     }));
   }
 
+  function callAnthropicDocument(apiKey, dataUrl) {
+    const { base64 } = splitDataUrl(dataUrl);
+    return fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        max_tokens: 300,
+        messages: [{
+          role: "user",
+          content: [
+            { type: "document", source: { type: "base64", media_type: "application/pdf", data: base64 } },
+            { type: "text", text: ATTACHMENT_DESCRIBE_INSTRUCTION },
+          ],
+        }],
+      }),
+    }).then(r => r.json().then(body => {
+      if (!r.ok) throw new Error(String(r.status));
+      return body.content && body.content[0] && body.content[0].text ? body.content[0].text.trim() : "";
+    }));
+  }
+
   const ATTACHMENT_MAX_TEXT_CHARS = 50000;
 
   function analyzeAttachments(task, options) {
@@ -287,18 +314,21 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
       }
     }
 
-    function buildAugmented(imageDescriptions) {
-      const contextParts = textParts.concat(imageDescriptions).filter(Boolean);
+    function buildAugmented(imageDescriptions, pdfDescriptions) {
+      const contextParts = textParts.concat(imageDescriptions, pdfDescriptions).filter(Boolean);
       if (contextParts.length === 0) return task;
       return task + "\n\n[Attached context]\n" + contextParts.join("\n");
     }
 
     const imageAttachments = attachments.filter(a => a.kind === "image");
-    if (imageAttachments.length === 0) {
-      return { augmentedTask: buildAugmented([]), warnings: warnings };
+    const pdfAttachments = attachments.filter(a => a.kind === "pdf");
+
+    if (imageAttachments.length === 0 && pdfAttachments.length === 0) {
+      return { augmentedTask: buildAugmented([], []), warnings: warnings };
     }
 
     const keyProvider = keyProviderFor(options.apiKey);
+
     const imagePromises = imageAttachments.map(a => {
       if (!keyProvider) {
         warnings.push(`No API key set — could not analyze "${a.name}"; continuing without it.`);
@@ -315,8 +345,23 @@ Rewrite the user's task as a single prompt following these guidelines. Output on
       });
     });
 
-    return Promise.all(imagePromises).then(imageDescriptions => ({
-      augmentedTask: buildAugmented(imageDescriptions.filter(Boolean)),
+    const pdfPromises = pdfAttachments.map(a => {
+      if (keyProvider !== "anthropic") {
+        warnings.push(`PDF attachments require an Anthropic API key — ignoring "${a.name}".`);
+        return Promise.resolve(null);
+      }
+      if (options.isOnline === false) {
+        warnings.push(`You appear to be offline — could not analyze "${a.name}"; continuing without it.`);
+        return Promise.resolve(null);
+      }
+      return callAnthropicDocument(options.apiKey, a.dataUrl).catch(err => {
+        warnings.push(`Could not analyze "${a.name}" (${err && err.message ? err.message : "error"}) — continuing without it.`);
+        return null;
+      });
+    });
+
+    return Promise.all([Promise.all(imagePromises), Promise.all(pdfPromises)]).then(([imageDescriptions, pdfDescriptions]) => ({
+      augmentedTask: buildAugmented(imageDescriptions.filter(Boolean), pdfDescriptions.filter(Boolean)),
       warnings: warnings,
     }));
   }

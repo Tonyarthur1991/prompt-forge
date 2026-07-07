@@ -546,6 +546,72 @@
       assert(r.warnings.some(w => w.includes("photo.jpg") && w.includes("401")), "expected failure warning naming file and status");
     });
 
+    test("PDF attachment with only an OpenAI key is skipped with a warning", async () => {
+      const r = await window.PromptEngine.generate({
+        task: "Summarize this brief",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-openai-fake-key",
+        attachments: [{ kind: "pdf", name: "brief.pdf", dataUrl: "data:application/pdf;base64,abc" }],
+      });
+      assert(r.warnings.some(w => w.includes("Anthropic API key") && w.includes("brief.pdf")), "expected Anthropic-key-required warning naming the file");
+    });
+
+    test("PDF attachment analysis success is folded into the prompt", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ content: [{ text: "A 3-page brief proposing a Q3 marketing budget." }] }),
+      });
+      const r = await window.PromptEngine.generate({
+        task: "Summarize this brief",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "pdf", name: "brief.pdf", dataUrl: "data:application/pdf;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assertIncludes(r.prompt, "A 3-page brief proposing a Q3 marketing budget.");
+    });
+
+    test("PDF attachment analysis failure is skipped with a warning naming the status", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+      const r = await window.PromptEngine.generate({
+        task: "Summarize this brief",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "pdf", name: "brief.pdf", dataUrl: "data:application/pdf;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assert(r.warnings.some(w => w.includes("brief.pdf") && w.includes("500")), "expected failure warning naming file and status");
+    });
+
+    test("mode 'rule' with an image or PDF attachment returns a Promise", () => {
+      const r = window.PromptEngine.generate({
+        task: "Summarize this brief",
+        targetModel: "claude",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "",
+        attachments: [{ kind: "pdf", name: "brief.pdf", dataUrl: "data:application/pdf;base64,abc" }],
+      });
+      assert(r && typeof r.then === "function", "expected a Promise when an image/PDF attachment is present, even in rule mode");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");
