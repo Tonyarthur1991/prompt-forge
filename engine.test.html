@@ -626,6 +626,52 @@
       assert(r && typeof r.then === "function", "expected a Promise when an image/PDF attachment is present, even in rule mode");
     });
 
+    test("Midjourney target + image attachment folds the description into the rule-based prompt", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ content: [{ text: "A misty pine forest at sunrise with golden light." }] }),
+      });
+      const r = await window.PromptEngine.generate({
+        task: "make something inspired by this",
+        targetModel: "midjourney",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "image", name: "forest.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assertEqual(r.mode, "rule");
+      assertIncludes(r.prompt, "A misty pine forest at sunrise with golden light.");
+      assertIncludes(r.prompt, "--ar 16:9");
+    });
+
+    test("Stable Diffusion target + image attachment folds the description into the rule-based prompt", async () => {
+      const realFetch = window.fetch;
+      window.fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ content: [{ text: "A misty pine forest at sunrise with golden light." }] }),
+      });
+      const r = await window.PromptEngine.generate({
+        task: "make something inspired by this",
+        targetModel: "stable_diffusion",
+        tone: "neutral",
+        length: "medium",
+        creativity: 5,
+        mode: "rule",
+        apiKey: "sk-ant-fake-key",
+        attachments: [{ kind: "image", name: "forest.jpg", dataUrl: "data:image/jpeg;base64,abc" }],
+      });
+      window.fetch = realFetch;
+      assertEqual(r.mode, "rule");
+      assertIncludes(r.prompt, "A misty pine forest at sunrise with golden light.");
+      assertIncludes(r.prompt, "quality: masterpiece");
+    });
+
     // ---- Runner ----
     window.addEventListener("load", async () => {
       const results = document.getElementById("results");
