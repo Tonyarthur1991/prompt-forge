@@ -1,4 +1,4 @@
-const CACHE_NAME = "prompt-forge-v1";
+const CACHE_NAME = "prompt-forge-v2";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,6 +7,7 @@ const SHELL = [
   "./engine.js",
   "./storage.js",
   "./export.js",
+  "./attachments.js",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

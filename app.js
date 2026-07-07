@@ -32,6 +32,10 @@
     defaultCreativity: $("default-creativity"),
     saveSettings: $("save-settings"),
     toast: $("toast"),
+    attachButton: $("attach-button"),
+    attachInput: $("attach-input"),
+    attachmentChips: $("attachment-chips"),
+    attachmentCounter: $("attachment-counter"),
   };
 
   const MAX_CHARS = 4000;
@@ -39,6 +43,45 @@
 
   let lastResult = null;
   let outputDirty = false;
+  let attachments = [];
+
+  function renderAttachmentChips() {
+    els.attachmentCounter.textContent = `${attachments.length} / ${window.PromptAttachments.MAX_FILES}`;
+    els.attachmentChips.innerHTML = attachments.map((a, i) => {
+      const icon = a.kind === "image"
+        ? `<img src="${a.dataUrl}" alt="">`
+        : `<span class="chip-icon">${a.kind === "pdf" ? "📄" : "📝"}</span>`;
+      const safeName = a.name.replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+      return `<div class="attachment-chip" data-index="${i}" title="${safeName}"><span class="chip-icon-wrap">${icon}</span><span class="chip-name">${safeName}</span><button class="chip-remove" data-remove="${i}" aria-label="Remove ${safeName}" title="Remove">✕</button></div>`;
+    }).join("");
+  }
+
+  async function handleFilesSelected(fileList) {
+    for (const file of Array.from(fileList)) {
+      const validation = window.PromptAttachments.validateNewFile(file, attachments.length);
+      if (!validation.ok) {
+        showToast(validation.error);
+        continue;
+      }
+      try {
+        const attachment = await window.PromptAttachments.readFile(file, validation.kind);
+        attachments.push(attachment);
+        renderAttachmentChips();
+      } catch (e) {
+        showToast(`Could not read "${file.name}".`);
+      }
+    }
+  }
+
+  function removeAttachment(index) {
+    attachments.splice(index, 1);
+    renderAttachmentChips();
+  }
+
+  function clearAttachments() {
+    attachments = [];
+    renderAttachmentChips();
+  }
 
   function showToast(msg) {
     els.toast.textContent = msg;
@@ -66,7 +109,7 @@
   }
 
   function setFormDisabled(disabled) {
-    [els.task, els.target, els.mode, els.tone, els.length, els.creativity, els.regenerate, els.copy, els.download, els.save].forEach(el => { el.disabled = disabled; });
+    [els.task, els.target, els.mode, els.tone, els.length, els.creativity, els.regenerate, els.copy, els.download, els.save, els.attachButton].forEach(el => { el.disabled = disabled; });
   }
 
   function gatherOptions() {
@@ -79,6 +122,7 @@
       mode: els.mode.value,
       apiKey: window.PromptStorage.getApiKey(),
       isOnline: navigator.onLine,
+      attachments: attachments,
     };
   }
 
@@ -109,7 +153,8 @@
     }
     setFormDisabled(true);
     els.generate.disabled = true;
-    els.generate.innerHTML = '<span class="spinner"></span>Generating…';
+    const analyzing = attachments.some(a => a.kind === "image" || a.kind === "pdf");
+    els.generate.innerHTML = `<span class="spinner"></span>${analyzing ? "Analyzing attachments…" : "Generating…"}`;
     try {
       const result = await Promise.resolve(window.PromptEngine.generate(gatherOptions()));
       renderResult(result);
@@ -156,7 +201,7 @@
       modeUsed: lastResult.mode,
     };
     const r = window.PromptStorage.saveEntry(entry);
-    if (r.ok) showToast("Saved to history.");
+    if (r.ok) { showToast("Saved to history."); clearAttachments(); }
     else if (r.error === "quota") showToast("Storage full — delete some history entries.");
     else showToast("Failed to save.");
   }
@@ -259,6 +304,16 @@
       });
       if (els.apiKey.value) window.PromptStorage.setApiKey(els.apiKey.value);
       showToast("Settings saved.");
+    });
+
+    els.attachButton.addEventListener("click", () => els.attachInput.click());
+    els.attachInput.addEventListener("change", () => {
+      handleFilesSelected(els.attachInput.files);
+      els.attachInput.value = "";
+    });
+    els.attachmentChips.addEventListener("click", (e) => {
+      const idx = e.target.getAttribute("data-remove");
+      if (idx !== null) removeAttachment(parseInt(idx, 10));
     });
 
     window.addEventListener("online", () => { setOfflineUI(); showToast("Back online."); });
