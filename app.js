@@ -52,7 +52,7 @@
         ? `<img src="${a.dataUrl}" alt="">`
         : `<span class="chip-icon">${a.kind === "pdf" ? "📄" : "📝"}</span>`;
       const safeName = a.name.replace(/[<>&"']/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[c]));
-      return `<div class="attachment-chip" data-index="${i}" title="${safeName}"><span class="chip-icon-wrap">${icon}</span><span class="chip-name">${safeName}</span><button class="chip-remove" data-remove="${i}" aria-label="Remove ${safeName}" title="Remove">✕</button></div>`;
+      return `<div class="attachment-chip" title="${safeName}"><span class="chip-icon-wrap">${icon}</span><span class="chip-name">${safeName}</span><button class="chip-remove" data-remove="${i}" aria-label="Remove ${safeName}" title="Remove">✕</button></div>`;
     }).join("");
   }
 
@@ -308,12 +308,13 @@
 
     els.attachButton.addEventListener("click", () => els.attachInput.click());
     els.attachInput.addEventListener("change", () => {
-      handleFilesSelected(els.attachInput.files);
+      const files = Array.from(els.attachInput.files);
       els.attachInput.value = "";
+      handleFilesSelected(files).catch(() => showToast("Could not attach files."));
     });
     els.attachmentChips.addEventListener("click", (e) => {
-      const idx = e.target.getAttribute("data-remove");
-      if (idx !== null) removeAttachment(parseInt(idx, 10));
+      const btn = e.target.closest("[data-remove]");
+      if (btn) removeAttachment(parseInt(btn.getAttribute("data-remove"), 10));
     });
 
     window.addEventListener("online", () => { setOfflineUI(); showToast("Back online."); });
